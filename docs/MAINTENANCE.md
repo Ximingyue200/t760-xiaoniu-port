@@ -135,12 +135,26 @@ workflow: build-changxing.yml   target=73     或 build-73-changxing.yml
 
 ## 4. 怎么刷 / 怎么回滚
 
-### 4.1 设备上的分区纪律
+### 4.1 设备上的分区纪律（**2026-11-29 踩过的坑**）
 
 ```
-boot_a (sda39)  ← 测试内核放这里
-boot_b (sda40)  ← 永远保留一个已知可用的内核
+boot_a (sda39)  ← ★ 安卓的启动分区。绝对不要往这里写 Linux 内核。
+boot_b (sda40)  ← Linux 的启动分区（e5 init 日志：linux_slot=b linux_boot=/dev/sda40）
 ```
+
+> **血的教训**：曾把 Linux 内核写进 sda39，结果安卓被覆盖。
+> 现象是面板「切换到 Android」之后启动的还是 Linux，看起来"切不回去"。
+> 安卓系统本身没事（super / userdata / vendor_boot_a 都完好），只是启动内核被换了。
+>
+> 恢复：
+> `sh
+> # boot_a.bin 是 2026-11-27 全量备份里的原始安卓启动镜像（64 MB，sha256 176329db…）
+> dd if=/tmp/boot_a_orig.img of=/dev/sda39 bs=4096 conv=notrunc
+> sync
+> # 校验：分区 sha256 应与源文件一致，头部应为 "ANDROID!"
+> `
+>
+> **Linux 内核永远只写 sda40。**
 
 ### 4.2 写内核
 
