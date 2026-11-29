@@ -7,7 +7,7 @@ name: build changxing60 7.3 on the mainline route
 #   1. clone Enceka/linux-lts-e5 master  (= mainline 7.3.0)
 #   2. apply patches/e5-vendor-7.3.patch (= e5 vendor tree merged onto 7.3.0;
 #      383 conflicts already resolved: 377 taken from 7.3, 6 vendor files kept)
-#   3. build with the changxing60 profile and 小牛's own config
+#   3. build with the changxing60 profile and 灏忕墰's own config
 
 on:
   workflow_dispatch:
@@ -50,6 +50,10 @@ jobs:
             git apply --whitespace=nowarn ../repo/patches/e5-vendor-7.3.patch || \
               git apply --3way --whitespace=nowarn ../repo/patches/e5-vendor-7.3.patch
             echo "=== applied: $(git status --short | wc -l) files ==="
+            # the board scripts run git show HEAD:<file>; commit so HEAD is the patched tree
+            git add -A
+            git -c user.email=ci@localhost -c user.name=ci commit -q -m "e5 vendor patch applied"
+            echo "=== committed: $(git log -1 --oneline) ==="
             ls drivers/unisoc_platform | head -6
           else
             git clone --depth 1 -b "$E5_72_BRANCH" "https://github.com/$E5_TREE.git" ktree
