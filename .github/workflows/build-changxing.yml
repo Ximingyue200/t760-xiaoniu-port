@@ -1,0 +1,100 @@
+name: build changxing60 7.3 on the mainline route
+
+# Runs from this repo because Actions is disabled on Ximingyue200/e5-linux.
+# e5-linux is only read (checked out) for devices/, tools/, configs/, patches/.
+#
+# 7.3 route:
+#   1. clone Enceka/linux-lts-e5 master  (= mainline 7.3.0)
+#   2. apply patches/e5-vendor-7.3.patch (= e5 vendor tree merged onto 7.3.0;
+#      383 conflicts already resolved: 377 taken from 7.3, 6 vendor files kept)
+#   3. build with the changxing60 profile and 小牛's own config
+
+on:
+  workflow_dispatch:
+    inputs:
+      target:
+        description: "73 or 72"
+        required: false
+        default: "73"
+
+permissions:
+  contents: read
+
+env:
+  E5_TREE: Enceka/linux-lts-e5
+  E5_73_REF: master
+  E5_72_BRANCH: e5-7.2
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 300
+    steps:
+      - name: Check out the e5 build scripts
+        uses: actions/checkout@v4
+        with:
+          repository: Ximingyue200/e5-linux
+          ref: build/73main-test
+          path: repo
+          persist-credentials: false
+
+      - name: Clone the kernel tree
+        run: |
+          set -euo pipefail
+          if [ "${{ inputs.target || '73' }}" = "73" ]; then
+            git clone --depth 1 -b "$E5_73_REF" "https://github.com/$E5_TREE.git" ktree
+            cd ktree
+            echo "=== base ==="; git log -1 --oneline; head -4 Makefile
+            echo "=== apply the vendor patch ==="
+            git apply --stat ../repo/patches/e5-vendor-7.3.patch | tail -3
+            git apply --whitespace=nowarn ../repo/patches/e5-vendor-7.3.patch || \
+              git apply --3way --whitespace=nowarn ../repo/patches/e5-vendor-7.3.patch
+            echo "=== applied: $(git status --short | wc -l) files ==="
+            ls drivers/unisoc_platform | head -6
+          else
+            git clone --depth 1 -b "$E5_72_BRANCH" "https://github.com/$E5_TREE.git" ktree
+            cd ktree; git log -1 --oneline; head -4 Makefile
+          fi
+
+      - name: Build container
+        run: |
+          docker build -t e5-build - <<'DOCKER'
+          FROM ubuntu:26.04
+          ENV DEBIAN_FRONTEND=noninteractive
+          RUN apt-get update && apt-get install -y --no-install-recommends \
+              build-essential bc bison flex libssl-dev libelf-dev lz4 cpio kmod \
+              python3 python3-pip curl device-tree-compiler xz-utils ca-certificates \
+              dwarves git clang lld llvm \
+              gcc-aarch64-linux-gnu binutils-aarch64-linux-gnu libc6-dev-arm64-cross \
+           && rm -rf /var/lib/apt/lists/*
+          DOCKER
+
+      - name: Build
+        run: |
+          set -euo pipefail
+          mkdir -p kbuild out
+          docker run --rm \
+            -v "$PWD/ktree:/ktree" -v "$PWD/kbuild:/kbuild" -v "$PWD/out:/out" \
+            -v "$PWD/repo:/repo" \
+            e5-build bash -c '
+          set -euo pipefail
+          cd /repo
+          install -m 755 tools/cc /usr/local/bin/cc
+          python3 devices/changxing60/build-kernel.py \
+            --kernel /ktree --build /kbuild \
+            --base-config /repo/configs/changxing60-6.18.config \
+            --out /out --jobs "$(nproc)"
+          '
+
+      - name: Summarise
+        run: |
+          set +e
+          ls -la out | head -14
+          cat out/kernel.release 2>/dev/null
+          find out -name Image -exec sh -c 'echo "Image $(stat -c %s {}) bytes"; xxd -l 8 {}' \;
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: kernel-${{ inputs.target || '73' }}-changxing60
+          path: out
+          if-no-files-found: error
