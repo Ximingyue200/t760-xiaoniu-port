@@ -86,10 +86,27 @@ jobs:
             printf '  %-32s ' "$k"; grep -E "^$k=" out54/.config || echo "(not set)"
           done
 
+      - name: Pack the modules and the config (hidden files are skipped by upload-artifact)
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          cp out54/arch/arm64/boot/Image dist/Image
+          cp out54/.config dist/config.txt
+          if [ -d out54/lib/modules ]; then
+            ( cd out54 && tar -czf ../dist/modules.tar.gz lib/modules )
+          else
+            find out54 -name '*.ko' | head -5
+            ( cd out54 && find . -name '*.ko' -print0 | tar -czf ../dist/modules.tar.gz --null -T - )
+          fi
+          ls -la dist
+          echo "modules: $(tar -tzf dist/modules.tar.gz | grep -c '\.ko$')"
+          echo "=== 关键配置核对 ==="
+          for k in CONFIG_SCSI_UFS_SPRD_QOGIRN6PRO CONFIG_ARM_SPRD_CPUFREQ_V2 CONFIG_SPRD_WLAN CONFIG_VENDOR_SQC_BQ2560X CONFIG_THINLTO; do
+            printf '  %-40s ' "$k"; grep -E "^$k=" dist/config.txt || echo '(not set)'
+          done
+
       - uses: actions/upload-artifact@v4
         with:
           name: kernel-5.4.254-changxing60
-          path: |
-            out54/arch/arm64/boot/Image
-            out54/.config
+          path: dist
           if-no-files-found: error
