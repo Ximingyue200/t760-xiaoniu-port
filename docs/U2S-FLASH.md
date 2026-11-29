@@ -91,6 +91,49 @@ exec w boot_b boot_b.bin
 
 **真实事故**：`w boot_b X w misc Y reset` 把 boot_b 的内容写进了 boot_a，Magisk 直接失效。
 
+### ③ `w boot_a` / `w boot_b` 会被解析成「当前活动槽」
+
+**这是 2026-11-29 最惨的一次事故的根因。**
+
+设备报 `Device is using slot b` 时，`w boot_a <file>` **实际写进了 boot_b**。
+结果：Linux 的 boot_b 被安卓镜像覆盖，安卓的 boot_a 被 Linux 覆盖，
+两个系统同时挂掉，而且切换插件报「未识别到 openwrt 镜像」—— 它说的是实话，
+slot b 里确实没有 Linux 了。
+
+**正确做法（按优先级）：**
+
+```sh
+# ① 最好：从 Linux / Android 的 root shell 直接 dd，明确设备节点
+dd if=/tmp/boot_b.img of=/dev/block/by-name/boot_b bs=4096 conv=notrunc && sync
+dd if=/tmp/boot_a.img of=/dev/block/by-name/boot_a bs=4096 conv=notrunc && sync
+```
+
+```powershell
+# ② 只能在 U2S 里写时：用 write_parts_a / write_parts_b 强制指定槽位
+exec write_parts_a <目录>     # 强制写 a 槽
+exec write_parts_b <目录>     # 强制写 b 槽
+
+# ③ 或者用 set_active 先把活动槽切成目标槽，再 w
+exec set_active b
+exec w boot_b <文件>
+```
+
+**每次写之前先看输出里那一行**：
+
+```
+Device is using slot a     ← 决定 w boot_a 落到哪个分区
+```
+
+**验证写入结果不要靠 w 命令回显**，用 sha256 对比两个分区：
+
+```sh
+sha256sum /dev/block/by-name/boot_a /dev/block/by-name/boot_b
+```
+
+> 注意：Linux 启动后 e5 init 会往 boot 分区写"启动成功 footer"，
+> 所以 boot_b 的 sha256 会从刷进去时的 `740126e8…` 变成 `31787fbe…` —— 内核没变，
+> 这是正常机制，比对时别被它骗了。
+
 ## 4. 正常流程 vs 异常流程
 
 ### 正常：一条命令搞定
