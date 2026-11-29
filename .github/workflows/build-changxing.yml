@@ -72,7 +72,7 @@ jobs:
            && rm -rf /var/lib/apt/lists/*
           DOCKER
 
-      - name: Build (e5 route: 618 / 72)
+      - name: "Build (e5 route: 618 / 72)"
         if: ${{ (inputs.target || '618') != '73' }}
         run: |
           set -euo pipefail
@@ -89,7 +89,7 @@ jobs:
             --out /out --jobs "$(nproc)"
           '
 
-      - name: Build (mu300 route: 73)
+      - name: "Build (mu300 route: 73)"
         if: ${{ (inputs.target || '618') == '73' }}
         env:
           KV: ${{ inputs.kv73 || '7.3.6' }}
