@@ -1,0 +1,95 @@
+name: build changxing60 5.4.254 (ZTE vendor source + 6Leokk board patches)
+
+# 这条线是「原厂底座」：
+#   源码   dikeckaan/zte-ums9620-kernel-5.4.254
+#          = ZTE 按 GPL 公布的 UMS9620 (T760) Android 12 内核，5.4.254
+#          （镜像自 Enceka/android_kernel_zte_ums9620_mifi_u30air，冻结不再变）
+#   配置   kernel/device.config            —— 从原机 dump 的完整配置
+#          kernel/changxing60-linux.fragment —— 畅行60 板级片段
+#   补丁   kernel/patches/*.patch          —— 6Leokk 的 18 个板级补丁
+#   构建   kernel/build-linux.sh           —— clang + LLVM ThinLTO
+#
+# 以上全部来自 ZTE 与 6Leokk/changxing60-linux，本仓库只做复现，不改它们的代码。
+
+on:
+  workflow_dispatch:
+    inputs:
+      note:
+        description: "just a label for the run"
+        required: false
+        default: "baseline"
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 350
+    steps:
+      - name: Fetch the vendor kernel source and the board patches
+        run: |
+          set -euo pipefail
+          git clone --depth 1 https://github.com/dikeckaan/zte-ums9620-kernel-5.4.254.git src54
+          git clone --depth 1 -b mainline-5.4 https://github.com/6Leokk/changxing60-linux.git cx60
+          cd src54
+          echo "=== 内核版本 ==="
+          head -6 Makefile
+          echo "=== 板级文件 ==="
+          ls -la ../cx60/kernel | head -20
+          echo "=== 补丁 $(ls ../cx60/kernel/patches/*.patch | wc -l) 个 ==="
+          ls ../cx60/kernel/patches
+
+      - name: Build the toolchain image
+        run: |
+          set -euo pipefail
+          docker build -t cx54 -f cx60/kernel/Dockerfile cx60/kernel
+
+      - name: Build the 5.4.254 kernel
+        run: |
+          set -euo pipefail
+          docker run --rm \
+            -v "$PWD/src54:/src/zte-u30air" \
+            -v "$PWD/cx60/kernel:/work" \
+            -v "$PWD/out54:/src/out-linux" \
+            cx54 bash -lc '
+          set -eo pipefail
+          cd /src/zte-u30air
+          # 板级补丁（6Leokk 的 18 个），逐个应用并报告
+          applied=0; skipped=0
+          for p in /work/patches/*.patch; do
+            if patch -p1 -N -s --dry-run < "$p" >/dev/null 2>&1; then
+              patch -p1 -N -s < "$p"; applied=$((applied+1))
+            else
+              echo "  skip (already applied or N/A): $(basename $p)"; skipped=$((skipped+1))
+            fi
+          done
+          echo "patches applied=$applied skipped=$skipped"
+          O=/src/out-linux
+          mkdir -p $O
+          cp /work/device.config $O/.config
+          ./scripts/config --file $O/.config --enable THINLTO
+          KCONFIG_CONFIG=$O/.config ./scripts/kconfig/merge_config.sh -m -O $O $O/.config /work/changxing60-linux.fragment
+          make O=$O ARCH=arm64 LLVM=1 LLVM_IAS=1 CC=clang LD=ld.lld olddefconfig
+          make O=$O ARCH=arm64 LLVM=1 LLVM_IAS=1 CC=clang LD=ld.lld -j"$(nproc)" Image modules
+          '
+
+      - name: Summarise
+        run: |
+          set +e
+          echo "=== 产物 ==="
+          ls -la out54/arch/arm64/boot/Image 2>/dev/null
+          find out54 -name '*.ko' | wc -l
+          strings -n 20 out54/arch/arm64/boot/Image 2>/dev/null | grep -m1 "Linux version"
+          echo "=== 配置核对（关键项）==="
+          for k in CONFIG_SCSI_UFS_SPRD CONFIG_ARM_SPRD_CPUFREQ_V2 CONFIG_SPRD_WLAN_COMBO CONFIG_DRM_PANFROST CONFIG_THINLTO; do
+            printf '  %-32s ' "$k"; grep -E "^$k=" out54/.config || echo "(not set)"
+          done
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: kernel-5.4.254-changxing60
+          path: |
+            out54/arch/arm64/boot/Image
+            out54/.config
+          if-no-files-found: error
