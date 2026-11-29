@@ -1,0 +1,103 @@
+name: build changxing60 7.3 (mu300 upstream + 7552N deltas)
+
+# 小牛 / 畅行60 = ZTE 7552N (P720S20, UMS9620, UFS, 480x854 内屏)
+#
+# 路线（社区已验证的组合）:
+#   dikeckaan/mu300-linux  upstream/   —— UMS9620 的 mainline 移植层，支持 5.4 / 6.18 / 7.3
+#   6Leokk/changxing60-linux mainline-7552n/ —— 7552N 相对上游的两块差量:
+#       1. config-7552n.config   上游是 eMMC 板(UFS 全 off)，7552N 必须开 UFS，否则没有 /dev/sda
+#       2. patches/0100-...       wcn SDIO host
+#
+# KV 默认 7.3.6（kernel.org 当前 stable 线）。7.2 已在 7.2.15 结束。
+
+on:
+  workflow_dispatch:
+    inputs:
+      kv:
+        description: "kernel version, e.g. 7.3.6"
+        required: false
+        default: "7.3.6"
+      all_modules:
+        description: "1 = build the full ~360 module set, 0 = fragment only (faster)"
+        required: false
+        default: "1"
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 350
+    steps:
+      - name: Fetch the two source repos
+        run: |
+          set -euo pipefail
+          git clone --depth 1 https://github.com/dikeckaan/mu300-linux.git mu300
+          git clone --depth 1 https://github.com/6Leokk/changxing60-linux.git cx60
+          echo "=== mu300 upstream ===";  ls mu300/upstream | head -12
+          echo "=== 7552N deltas ===";    ls cx60/mainline-7552n
+          echo "=== 7552N config ===";    cat cx60/mainline-7552n/config-7552n.config | grep -v '^#' | grep -v '^$'
+
+      - name: Build the toolchain image
+        run: |
+          set -euo pipefail
+          docker build -t cx60-build -f mu300/upstream/Dockerfile mu300/upstream
+
+      - name: Build the 7.3 kernel
+        env:
+          KV: ${{ inputs.kv || '7.3.6' }}
+          MU300_ALL_MODULES: ${{ inputs.all_modules || '1' }}
+        run: |
+          set -euo pipefail
+          mkdir -p src
+          # 上游配置 + 7552N 的 UFS 差量（later wins），按 6Leokk 的做法 bind 覆盖
+          cat mu300/upstream/mu300-mainline.config cx60/mainline-7552n/config-7552n.config \
+            > /tmp/merged-7552n.config
+          echo "=== merged config: $(wc -l < /tmp/merged-7552n.config) 行 ==="
+          docker run --rm \
+            -e KV="$KV" \
+            -e MU300_ALL_MODULES="$MU300_ALL_MODULES" \
+            -v "$PWD/src:/src" \
+            -v "$PWD/mu300/upstream:/work" \
+            -v /tmp/merged-7552n.config:/work/mu300-mainline.config:ro \
+            -v "$PWD/cx60/mainline-7552n/patches/0100-mm-sdhci-sprd-allow-the-wcn-sdio-host.patch:/work/patches/0100-mm-sdhci-sprd-allow-the-wcn-sdio-host.patch:ro" \
+            cx60-build bash -lc '
+          set -eo pipefail
+          bash /work/build.sh
+          echo "=== build.sh 完成，产物 ==="
+          ls -la /work/out | head -12
+          cat /work/out/kernel.release 2>/dev/null || true
+          '
+
+      - name: Build the modules
+        env:
+          KV: ${{ inputs.kv || '7.3.6' }}
+        run: |
+          set -euo pipefail
+          docker run --rm \
+            -e KV="$KV" \
+            -v "$PWD/src:/src" \
+            -v "$PWD/mu300/upstream:/work" \
+            cx60-build bash -lc 'bash /work/build-modules.sh; ls -la /work/out | head -12'
+
+      - name: Wrap the image for LK and summarise
+        env:
+          KV: ${{ inputs.kv || '7.3.6' }}
+        run: |
+          set +e
+          python3 mu300/upstream/wrap-image.py mu300/upstream/out/Image mu300/upstream/out/Image.lk
+          echo "=== out ==="
+          ls -la mu300/upstream/out
+          echo "=== version ==="
+          cat mu300/upstream/out/kernel.release 2>/dev/null
+          strings -n 20 mu300/upstream/out/Image | grep -m1 "Linux version"
+          echo "=== modules ==="
+          find mu300/upstream/out -name '*.ko' | wc -l
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: changxing60-73-${{ inputs.kv || '7.3.6' }}
+          path: |
+            mu300/upstream/out
+          if-no-files-found: error
