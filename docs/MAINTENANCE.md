@@ -289,23 +289,89 @@ merge 时无论取哪一边都会破坏一致性：
 
 ---
 
-## 6. 当前状态（2026-11-29）
+## 6. 当前状态（2026-11-29 深夜）
 
 ```
-内核      6.18.54-changxing60-bringup4
-boot_a    7.2.11（不完整，保留观察）
-boot_b    6.18.54（已知可用）
-cpufreq   ✅ policy0/4/7 三簇，schedutil，最大 2.002/2.210/2.210 GHz
-模块      217 个
-WiFi      wlan0 AP，VHT80 5.745 GHz
-网络      31 个接口（wlan0 + sipa_eth0~15）
-温度      33 °C 空闲
+Linux     6.18.54-changxing60-bringup4      模块 217，WiFi AP，31 接口
+安卓      Android 13 / 5.4.276              Magisk root 已恢复（su -c id → uid=0）
+boot_a    e8b4db2a…  安卓 + Magisk 31.1 现打补丁
+boot_b    740126e8…  Linux 6.18.54
+切换      面板正常，两个方向都通
 ```
 
-### 待办
+### 6.1 2026-11-29 那一夜的三个致命坑（都已修好）
+
+**① `adb reboot autoloader` 是错的，正确是 `autodloader`**
+
+中间有个 `d`。少一个字母就只是普通重启，什么都不会发生。
+这个错拼曾在 `kick-u2s.ps1`、`NX302J-OpenWrt移植记录.md`、`tou2s.sh` 里共 12 处
+被标成"已验证"，实际一直是靠短接蒙对的。已全部改正。
 
 ```
-□ 5.4.254 构建跑通并留一份镜像备份
+adb reboot autodloader      →  6 秒进入 U2S，实测
+```
+
+出处：紫光展锐《下载工具使用指南 V4.4》1.4.5 节。
+
+**② `w boot_a` / `w boot_b` 会被解析成「当前活动槽」**
+
+设备报 `Device is using slot b` 时，`w boot_a <安卓镜像>` **实际写进了 boot_b**。
+后果是连锁的：
+
+```
+boot_b 里的 Linux 被安卓镜像覆盖
+  → 进不了 Linux
+  → 切换插件报「未识别到对应机型 openwrt 镜像」   ← 它说的是实话
+     而人以为"插件坏了"，其实是分区里真的没有 Linux 了
+```
+
+正确做法见 §4.1。核心：**优先从 root shell 直接 dd 明确节点**，不要靠 `w` 猜。
+
+**③ e5 init 会往 boot 分区写"启动成功 footer"**
+
+Linux 启动成功后 `boot_b` 的 sha256 会从 `740126e8…` 变成 `31787fbe…`。
+**内核没变**，这是 e5 的启动确认机制。比对 hash 判断"是否被刷坏"时别被它骗。
+
+### 6.2 安卓 root 的完整流程（不需要点 App）
+
+Magisk 的 `libmagiskboot.so` 里就是打补丁的工具，可以直接从 APK 抽出来在手机上跑：
+
+```powershell
+# 1) 抽工具（APK 里 arm64 的 lib*.so 就是可执行文件）
+#    libmagiskboot.so → magiskboot    libmagisk.so → magisk
+#    libmagiskinit.so → magiskinit    libinit-ld.so → init-ld
+#    assets/boot_patch.sh + util_functions.sh
+adb push <这些文件> /data/local/tmp/magisk_patch/
+adb push boot_a.bin /data/local/tmp/magisk_patch/
+adb shell "chmod -R 755 /data/local/tmp/magisk_patch"
+
+# 2) 跑补丁
+adb shell "cd /data/local/tmp/magisk_patch && ASH_STANDALONE=1 sh boot_patch.sh boot_a.bin"
+
+# 3) 回读 new-boot.img，然后写进 boot_a（见 §4.1）
+```
+
+关键点：
+- 补丁脚本会报三行 `Failed to patch` —— 那是内核 hexpatch 步骤，本机用不上，无害
+- 必须用**当前固件的原厂 boot_a** 当输入，别用备份里别人固件打的旧补丁
+- 打完后 `RAMDISK_SZ` 会从 1488571 变成 1178936（约 -310 KB），这是正常的
+
+### 6.3 spd_dump 里几个之前不知道的命令
+
+```
+verity {0,1}              禁用/启用 Android 10+ 的 dm-verity
+set_active {a,b}          设置 VAB 活动槽
+write_parts_a / _b        强制写入指定槽位（绕过"w 跟活动槽"的坑）
+wof part offset FILE      写分区指定偏移
+wov part offset VALUE     写数值到分区偏移
+part_size / check_part    查分区大小 / 是否存在
+--kick / --kickto <0-127> boot_diag → cali_diag → dl_diag 的推进方式
+```
+
+### 6.4 待办
+
+```
+□ 5.4.254 构建跑通并留一份镜像备份（CI 已成功过一次，Image 30.5 MB）
 □ 把 cpufreq 的 7.2 修复做出来（freq_qos API）
 □ bq2560x / axs15205 / spi-sprd 的 7.x legacy GPIO 移植
 □ 7.3 交给上游（给 kanoqwq/e5-linux 提 issue 请求 e5-7.3）
